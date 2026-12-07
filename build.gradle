@@ -7,7 +7,6 @@ plugins {
     id "io.github.p03w.machete" version "1.1.4" // automatic jar compressing on build
 
     id "com.modrinth.minotaur" version "2.+" // modrinth publishing
-    id "com.matthewprenger.cursegradle" version "1.+" // curseforge publishing
     id "maven-publish" // maven publishing
 }
 
@@ -38,7 +37,10 @@ ext.sharedRepos = { RepositoryHandler h ->
 	h.maven { url = "https://api.modrinth.com/maven" } // LazyDFU, Sodium, Sandwichable, ModMenu, EMI
 	h.maven {
 		url = "https://maven.terraformersmc.com/"
-		content { includeGroup("com.terraformersmc") }
+		content {
+			includeGroup("com.terraformersmc")
+			includeGroup("dev.emi") // EMI (dev recipe viewer)
+		}
 	}
 	h.maven { url = "https://squiddev.cc/maven" } // CC:T
 	h.maven { url = "https://modmaven.dev" } // Botania
@@ -132,11 +134,25 @@ def compat(DependencyHandler deps) {
         recipeViewers(deps)
 }
 
-// setup the three recipe viewer mods
+// setup the recipe viewer mods:
+// JEI is always on the compile classpath (compat/jei/* implements its plugin API);
+// recipe_viewer selects which viewer actually runs in the dev environment.
 def recipeViewers(DependencyHandler deps) {
         deps.modCompileOnly("mezz.jei:jei-1.21.1-fabric:$jei_version") { transitive = false }
 
-        deps.modLocalRuntime("mezz.jei:jei-1.21.1-fabric:$jei_version")
+        switch (project.recipe_viewer) {
+                case "jei":
+                        deps.modLocalRuntime("mezz.jei:jei-1.21.1-fabric:$jei_version")
+                        break
+                case "emi":
+                        deps.modLocalRuntime("dev.emi:emi-fabric:$emi_version")
+                        break
+                case "rei":
+                        deps.modLocalRuntime("me.shedaniel:RoughlyEnoughItems-fabric:$rei_version")
+                        break
+                default:
+                        throw new GradleException("Unknown recipe_viewer '${project.recipe_viewer}' - expected jei, emi or rei")
+        }
 }
 
 allprojects {
@@ -148,34 +164,14 @@ allprojects {
 	group = "io.github.fabricators_of_create.Porting-Lib"
 
 	repositories {
-    		maven { url = "https://maven.quiltmc.org/repository/release" } // QM
-    		maven { url = "https://maven.parchmentmc.org" } // Parchment
-    		maven { url = "https://maven.fabricmc.net/" } // FAPI, Loader
-    		maven { url = "https://mvn.devos.one/snapshots/" } // Registrate, Forge Tags, Milk Lib
-    		maven { url = "https://mvn.devos.one/releases/" } // Porting Lib
-    		maven { // for Porting Lib: Mixin Extras, Fabric ASM
-        		url = "https://jitpack.io/"
-       			content { includeGroupAndSubgroups("com.github") }
-    		}
-    		maven { url = "https://maven.dblsaiko.net/" }
-    		maven { url = "https://maven.blamejared.com/" } // JEI (was maven.vram.io, which is dead)
-    		maven { url = "https://raw.githubusercontent.com/Fuzss/modresources/main/maven/" } // Forge Config API Port
-    		maven { url = "https://maven.tterrag.com/" } // Flywheel
-maven { url = "https://api.modrinth.com/maven" } // LazyDFU, Sodium, Sandwichable, ModMenu
-     maven {
-          url = "https://maven.terraformersmc.com/"
-          content { includeGroup("com.terraformersmc") }
-     }
-     maven { url = "https://squiddev.cc/maven" } // CC:T
-     maven { url = "https://modmaven.dev" } // Botania
-     maven { url = "https://maven.impactdev.net/repository/development/" } // Cobblemon
+		sharedRepos(it)
 	}
 
 	dependencies {
-    		setup(dependencies)
-    		devEnv(dependencies)
-    		compat(dependencies)
-    		dependencies(dependencies)
+		setup(dependencies)
+		devEnv(dependencies)
+		compat(dependencies)
+		dependencies(dependencies)
 	}
 
 	loom {
@@ -239,6 +235,25 @@ remapJar {
 			nestedJars.from project("${it.path}").tasks.named("remapJar")
 		}
 	}
+}
+
+// ============================================================================
+// UFO relocation: renames the nested Flywheel's mod id and java packages
+//   flywheel              -> flywheel_ufo
+//   com.jozufozu.flywheel -> com.jozufozu.flywheel_ufo
+// so mods that bundle their own Flywheel can't steal the "flywheel" mod id
+// and leave Create without its engine (that's what broke CobbleLife).
+// Idempotent; safe on every build. See tools/ufo_relocate.py.
+// ============================================================================
+tasks.register("relocateUfoJars", Exec) {
+	group = "ufoport"
+	description = "Relocates the nested Flywheel (mod id + packages) inside the published jar."
+	commandLine "python3", "tools/ufo_relocate.py",
+		layout.buildDirectory.file("libs/${archivesBaseName}-${version}.jar").get().asFile
+}
+tasks.named("remapJar") { finalizedBy "relocateUfoJars" }
+tasks.matching { it.name == "optimizeOutputsOfRemapJar" }.configureEach {
+	mustRunAfter "relocateUfoJars"
 }
 
 remapSourcesJar.enabled = false
